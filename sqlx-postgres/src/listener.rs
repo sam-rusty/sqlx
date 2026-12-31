@@ -6,6 +6,7 @@ use futures_core::future::BoxFuture;
 use futures_core::stream::{BoxStream, Stream};
 use futures_util::{FutureExt, StreamExt, TryFutureExt, TryStreamExt};
 use sqlx_core::acquire::Acquire;
+use sqlx_core::ext::async_stream::TryAsyncStream;
 use sqlx_core::sql_str::{AssertSqlSafe, SqlStr};
 use sqlx_core::transaction::Transaction;
 use sqlx_core::Either;
@@ -350,11 +351,14 @@ impl PgListener {
     /// This has the same potential drawbacks as [`recv`](PgListener::recv).
     ///
     pub fn into_stream(mut self) -> impl Stream<Item = Result<PgNotification, Error>> + Unpin {
-        Box::pin(try_stream! {
-            loop {
-                r#yield!(self.recv().await?);
-            }
-        })
+        Box::pin(TryAsyncStream::new(move |yielder| {
+            // Dropping the stream drops `self`, which runs `UNLISTEN` in the current span.
+            Instrument::in_current_span(async move {
+                loop {
+                    yielder.r#yield(self.recv().await?).await;
+                }
+            })
+        }))
     }
 }
 
